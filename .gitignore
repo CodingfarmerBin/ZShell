@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.zcode/
+*.log
+ZShell.lnk
+q-01.png
+taskmgr.png
+ui-01.png
+zcode-ref.png

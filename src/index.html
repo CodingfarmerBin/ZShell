@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>ZShell</title>
+  <link rel="stylesheet" href="../node_modules/@xterm/xterm/css/xterm.css">
+  <link rel="stylesheet" href="../node_modules/codemirror/lib/codemirror.css">
+  <link rel="stylesheet" href="../node_modules/codemirror/theme/material-darker.css">
+  <link rel="stylesheet" href="../node_modules/codemirror/addon/hint/show-hint.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 窗口边缘缩放热区（frame:false 无系统热区；最大/还原状态都可用） -->
+  <div id="edge-n" class="win-edge" data-side="top"></div>
+  <div id="edge-s" class="win-edge" data-side="bottom"></div>
+  <div id="edge-w" class="win-edge" data-side="left"></div>
+  <div id="edge-e" class="win-edge" data-side="right"></div>
+  <div id="edge-nw" class="win-edge" data-side="top left"></div>
+  <div id="edge-ne" class="win-edge" data-side="top right"></div>
+  <div id="edge-sw" class="win-edge" data-side="bottom left"></div>
+  <div id="edge-se" class="win-edge" data-side="bottom right"></div>
+  <div id="app">
+    <!-- 左侧活动栏（VS Code 式） -->
+    <div id="activitybar">
+      <div id="ab-logo" class="hidden" title="ZShell"><img src="../icon.png" alt="Z"></div>
+      <button id="ab-hosts" class="ab-btn" data-icon="hosts" title="显示/隐藏主机列表"></button>
+      <button id="ab-db" class="ab-btn" data-icon="database" title="数据库"></button>
+      <button id="ab-files" class="ab-btn" data-icon="folder" title="文件面板"></button>
+      <button id="ab-notes" class="ab-btn" data-icon="note" title="笔记"></button>
+      <button id="ab-monitor" class="ab-btn" data-icon="monitor" title="服务器监控"></button>
+      <button id="ab-settings" class="ab-btn ab-bottom" data-icon="settings" title="设置"></button>
+    </div>
+
+    <!-- 侧边栏：头部兼作标题栏（Z 徽章 + ＋） -->
+    <aside id="sidebar">
+      <div class="sidebar-header">
+        <span class="logo"><img class="z-logo-img side" src="../icon.png" alt="Z"><span>ZShell</span></span>
+        <button id="btn-add" class="icon-btn" data-icon="plus" data-icon-size="14" title="新增 SSH / 分组"></button>
+      </div>
+      <div id="host-list"></div>
+      <div id="db-view" class="hidden">
+        <div id="db-list"></div>
+      </div>
+      <div id="sftp-view" class="hidden"></div>
+      <div id="notes-view" class="hidden">
+        <div class="sidebar-toolbar">
+          <button id="btn-add-note" class="mini-btn" data-icon="plus" data-icon-size="13" title="新建笔记"></button>
+          <button id="btn-add-notegroup" class="mini-btn" data-icon="folder" data-icon-size="13" title="新建笔记分组"></button>
+          <input id="note-search" placeholder="搜索笔记…" spellcheck="false">
+        </div>
+        <div id="notes-list"></div>
+      </div>
+      <div id="monitor-view" class="hidden"></div>
+      <div id="settings-view" class="hidden">
+        <div class="sidebar-toolbar"><span class="toolbar-hint" style="margin-left:0">设置</span></div>
+        <div class="settings-body">
+          <div class="settings-section">
+            <div class="settings-title">终端</div>
+            <div class="settings-row">
+              <span>字号</span>
+              <div class="font-stepper">
+                <button id="font-minus" class="step-btn">−</button>
+                <span id="font-size-val">13</span>
+                <button id="font-plus" class="step-btn">＋</button>
+              </div>
+            </div>
+          </div>
+          <div class="settings-section">
+            <div class="settings-title">数据</div>
+            <div class="settings-row link" id="set-datadir">更改目录</div>
+            <div class="settings-row link" id="set-open-data">打开目录</div>
+            <div class="settings-row link" id="set-export">导出配置</div>
+            <div class="settings-row link" id="set-import">导入配置</div>
+          </div>
+          <div class="settings-section">
+            <div class="settings-title">关于</div>
+            <div class="about-card">
+              <img src="../icon.png" class="about-logo" alt="Z">
+              <div class="about-name">ZShell</div>
+              <div class="about-version" id="about-version">—</div>
+            </div>
+            <div class="about-tech" id="about-tech"></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+    <div id="sidebar-resizer" title="拖拽调整宽度"></div>
+
+    <!-- 主区域：顶栏 = 标签 + 窗口控制 -->
+    <main id="main">
+      <div id="topbar">
+        <div id="tabbar"></div>
+        <div class="tb-sep"></div>
+        <div class="tb-actions">
+          <button id="tb-min" class="tb-btn" title="最小化">&#9472;</button>
+          <button id="tb-max" class="tb-btn" title="最大化/还原">&#9723;</button>
+          <button id="tb-close" class="tb-btn tb-close" title="关闭">&#10005;</button>
+        </div>
+      </div>
+      <div id="content">
+        <!-- 欢迎页（无标签时显示） -->
+        <div id="welcome">
+          <div class="welcome-card">
+            <h1>ZShell</h1>
+            <p>轻量级 SSH 客户端</p>
+            <p class="hint">在左侧添加并点击主机开始连接</p>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- 主机编辑弹窗 -->
+  <div id="host-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2 id="host-modal-title">新增主机</h2>
+      <form id="host-form">
+        <input type="hidden" name="id">
+        <label>别名 <input name="name" placeholder="我的服务器"></label>
+        <label>所属分组
+          <select name="folderId">
+            <option value="">（不分组）</option>
+          </select>
+        </label>
+        <label>协议
+          <select name="protocol" id="protocol-sel">
+            <option value="ssh">SSH</option>
+            <option value="telnet">Telnet</option>
+          </select>
+        </label>
+        <div class="row">
+          <label class="grow">主机 <input name="host" required placeholder="192.168.1.10"></label>
+          <label class="mini">端口 <input name="port" type="number" value="22"></label>
+        </div>
+        <label>用户名 <input name="username" required placeholder="root"></label>
+        <label>认证方式
+          <select name="authType" id="auth-type">
+            <option value="password">密码</option>
+            <option value="key">私钥</option>
+          </select>
+        </label>
+        <label class="auth-password">密码 <input name="password" type="password" placeholder="留空保持不变（编辑时）"></label>
+        <div class="auth-key hidden">
+          <label>私钥路径 <input name="privateKeyPath" placeholder="C:\Users\me\.ssh\id_rsa"></label>
+          <label>私钥口令（可选） <input name="passphrase" type="password"></label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="host-cancel">取消</button>
+          <button type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 数据库连接弹窗 -->
+  <div id="db-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2 id="db-modal-title">新建数据库连接</h2>
+      <form id="db-form">
+        <input type="hidden" name="id">
+        <label>类型
+          <select name="type" id="db-type">
+            <option value="mysql">MySQL</option>
+            <option value="oceanbase">OceanBase（MySQL 模式）</option>
+            <option value="oracle">Oracle（瘦模式）</option>
+            <option value="elasticsearch">Elasticsearch</option>
+            <option value="aerospike">Aerospike（暂不支持）</option>
+          </select>
+        </label>
+        <label>别名 <input name="name" placeholder="生产库"></label>
+        <label>所属分组
+          <select name="folderId">
+            <option value="">（不分组）</option>
+          </select>
+        </label>
+        <div class="row">
+          <label class="grow">主机 <input name="host" required placeholder="192.168.1.20"></label>
+          <label class="mini">端口 <input name="port" type="number" value="3306"></label>
+        </div>
+        <div class="row">
+          <label class="grow">用户名 <input name="username" placeholder="root"></label>
+          <label class="mini checkbox" id="db-usessl-wrap"><input type="checkbox" name="useSSL" id="db-usessl"> HTTPS</label>
+        </div>
+        <label>密码 <input name="password" type="password" placeholder="留空保持不变（编辑时）"></label>
+        <label id="db-dbname-row"><span id="db-dbname-label">数据库</span> <input name="database" placeholder="可选"></label>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="db-cancel">取消</button>
+          <button type="button" class="btn" id="db-test">测试连接</button>
+          <button type="submit" class="btn primary">保存</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 通用确认弹窗（替换原生 confirm） -->
+  <div id="confirm-modal" class="modal hidden">
+    <div class="modal-box confirm-box">
+      <h2 id="confirm-title">确认</h2>
+      <p id="confirm-msg"></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="confirm-cancel">取消</button>
+        <button type="button" class="btn primary" id="confirm-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 认证失败修正弹窗 -->
+  <div id="auth-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2>认证失败</h2>
+      <p class="auth-host" id="auth-host-label"></p>
+      <form id="auth-form">
+        <label>用户名 <input id="auth-username" autocomplete="off"></label>
+        <label>密码 <div class="pwd-wrap"><input id="auth-password" type="password" placeholder="留空保持原密码"></div></label>
+        <div id="auth-key-rows" class="hidden">
+          <label>私钥路径 <input id="auth-keypath" placeholder="C:\Users\me\.ssh\id_rsa"></label>
+          <label>私钥口令 <div class="pwd-wrap"><input id="auth-passphrase" type="password" placeholder="留空保持原口令"></div></label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" id="auth-cancel">取消</button>
+          <button type="button" class="btn primary" id="auth-retry">保存并重连</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden"></div>
+
+  <!-- 通用输入弹窗（Electron 不支持 window.prompt） -->
+  <div id="prompt-modal" class="modal hidden">
+    <div class="modal-box">
+      <h2 id="prompt-title">输入</h2>
+      <input id="prompt-input" spellcheck="false" autocomplete="off">
+      <div class="modal-actions">
+        <button type="button" class="btn" id="prompt-cancel">取消</button>
+        <button type="button" class="btn primary" id="prompt-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 全局加载弹窗 -->
+  <div id="loading" class="hidden">
+    <div class="loading-box">
+      <div class="spinner"></div>
+      <span id="loading-text">处理中…</span>
+    </div>
+  </div>
+
+  <script src="../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="../node_modules/@xterm/addon-search/lib/addon-search.js"></script>
+  <script src="../node_modules/codemirror/lib/codemirror.js"></script>
+  <script src="../node_modules/codemirror/addon/search/searchcursor.js"></script>
+  <script src="../node_modules/codemirror/addon/hint/show-hint.js"></script>
+  <script src="../node_modules/codemirror/addon/hint/sql-hint.js"></script>
+  <script src="../node_modules/codemirror/mode/shell/shell.js"></script>
+  <script src="../node_modules/codemirror/addon/mode/simple.js"></script>
+  <script src="../node_modules/codemirror/mode/javascript/javascript.js"></script>
+  <script src="../node_modules/codemirror/mode/python/python.js"></script>
+  <script src="../node_modules/codemirror/mode/yaml/yaml.js"></script>
+  <script src="../node_modules/codemirror/mode/xml/xml.js"></script>
+  <script src="../node_modules/codemirror/mode/css/css.js"></script>
+  <script src="../node_modules/codemirror/mode/markdown/markdown.js"></script>
+  <script src="../node_modules/codemirror/mode/sql/sql.js"></script>
+  <script src="../node_modules/codemirror/mode/clike/clike.js"></script>
+  <script src="../node_modules/codemirror/mode/nginx/nginx.js"></script>
+  <script src="../node_modules/codemirror/mode/lua/lua.js"></script>
+  <script src="../node_modules/codemirror/mode/dockerfile/dockerfile.js"></script>
+  <script src="../node_modules/codemirror/mode/properties/properties.js"></script>
+  <script src="../node_modules/marked/lib/marked.umd.js"></script>
+  <script src="../node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="icons.js"></script>
+  <script src="util.js"></script>
+  <script src="terminal.js"></script>
+  <script src="sftp.js"></script>
+  <script src="editor.js"></script>
+  <script src="notes.js"></script>
+  <script src="monitor.js"></script>
+  <script src="queue.js"></script>
+  <script src="db.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

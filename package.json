@@ -1,0 +1,49 @@
+{
+  "name": "zshell",
+  "version": "0.2.0",
+  "description": "A lightweight SSH client (XTerminal-like but simpler)",
+  "author": "ZShell",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win portable"
+  },
+  "build": {
+    "appId": "com.zshell.app",
+    "productName": "ZShell",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "src/**/*",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        "portable"
+      ],
+      "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "ZShell-Portable-${version}.exe"
+    }
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^26.15.3"
+  },
+  "dependencies": {
+    "@xterm/addon-fit": "^0.10.0",
+    "@xterm/addon-search": "^0.16.0",
+    "@xterm/xterm": "^5.5.0",
+    "codemirror": "^5.65.16",
+    "dompurify": "^3.4.14",
+    "marked": "^18.0.10",
+    "mysql2": "^3.24.0",
+    "oracledb": "^7.0.1",
+    "ssh2": "^1.15.0",
+    "zmodem.js": "^0.1.10"
+  }
+}
