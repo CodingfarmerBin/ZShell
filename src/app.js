@@ -223,23 +223,27 @@ function activateTab(id) {
 
 /* 左侧活动栏：主机列表 / 文件面板 / 笔记 / 监控 视图切换 */
 const abBtns = {
+  resources: document.getElementById('ab-resources'),
   hosts: document.getElementById('ab-hosts'),
   db: document.getElementById('ab-db'),
+  kafka: document.getElementById('ab-kafka'),
   files: document.getElementById('ab-files'),
   notes: document.getElementById('ab-notes'),
   monitor: document.getElementById('ab-monitor'),
   settings: document.getElementById('ab-settings')
 };
 const sideViews = {
+  resources: document.getElementById('resources-view'),
   hosts: document.getElementById('host-list'),
   db: document.getElementById('db-view'),
+  kafka: document.getElementById('kafka-view'),
   files: document.getElementById('sftp-view'),
   notes: document.getElementById('notes-view'),
   monitor: document.getElementById('monitor-view'),
   settings: document.getElementById('settings-view')
 };
 const sidebarCardEl = document.getElementById('sidebar');
-let sideView = 'hosts';
+let sideView = 'resources';
 let sidebarHidden = false;
 
 function setSidebarHidden(h) {
@@ -270,13 +274,16 @@ function showSideView(v) {
   sideView = v;
   Object.entries(sideViews).forEach(([k, el]) => el.classList.toggle('hidden', k !== v));
   Object.entries(abBtns).forEach(([k, b]) => b.classList.toggle('active', k === v));
-  // 卡片头部 ＋ 只在有"新建"语义的视图显示（主机/数据库）
-  document.getElementById('btn-add').classList.toggle('hidden', v !== 'hosts' && v !== 'db');
+  // 卡片头部 ＋ 只在有"新建"语义的视图显示（主机/数据库/Kafka/资源总览）
+  document.getElementById('btn-add').classList.toggle('hidden',
+    !['hosts', 'db', 'kafka', 'resources'].includes(v));
+  if (v === 'resources') refreshResources();
   if (v === 'files') mountActiveSftp();
   if (v === 'notes') refreshNotes();
   if (v === 'monitor') mountMonitor();
   if (v === 'settings') mountSettings();
   if (v === 'db') refreshDbs();
+  if (v === 'kafka') refreshKafkas();
 }
 
 function abClick(v) {
@@ -289,8 +296,10 @@ function abClick(v) {
   setSidebarHidden(false);
   showSideView(v);
 }
+abBtns.resources.onclick = () => abClick('resources');
 abBtns.hosts.onclick = () => abClick('hosts');
 abBtns.db.onclick = () => abClick('db');
+abBtns.kafka.onclick = () => abClick('kafka');
 abBtns.files.onclick = () => abClick('files');
 abBtns.notes.onclick = () => abClick('notes');
 abBtns.monitor.onclick = () => abClick('monitor');
@@ -300,6 +309,41 @@ abBtns.settings.onclick = () => abClick('settings');
 const zsettings = JSON.parse(localStorage.getItem('zsettings') || '{}');
 window.getZSetting = (k, def) => (zsettings[k] !== undefined ? zsettings[k] : def);
 function saveZSetting(k, v) { zsettings[k] = v; localStorage.setItem('zsettings', JSON.stringify(zsettings)); }
+
+/* ---------- 主题风格（暗黑 / 明亮） ---------- */
+const TERM_THEMES = {
+  dark: {
+    background: '#1a1a1a', foreground: '#d4d4d4',
+    selectionBackground: '#2f6fdb', selectionForeground: '#ffffff'
+  },
+  light: {
+    background: '#ffffff', foreground: '#262a33',
+    selectionBackground: '#bfdbfe', selectionForeground: '#111318'
+  }
+};
+window.getZTheme = () => (zsettings.theme === 'light' ? 'light' : 'dark');
+
+function applyTheme(theme, persist = true) {
+  theme = theme === 'light' ? 'light' : 'dark';
+  if (persist) saveZSetting('theme', theme);
+  document.documentElement.dataset.theme = theme;
+  document.querySelectorAll('#theme-switch .ts-opt').forEach((b) => {
+    b.classList.toggle('active', b.dataset.theme === theme);
+  });
+  const cmTheme = theme === 'light' ? 'eclipse' : 'material-darker';
+  tabs.forEach((t) => {
+    const inst = t.instance;
+    if (!inst) return;
+    if (t.type === 'terminal' && inst.panes) {
+      inst.panes.forEach((p) => { if (p.term) p.term.options.theme = TERM_THEMES[theme]; });
+    } else if ((t.type === 'editor' || t.type === 'db') && inst.cm) {
+      inst.cm.setOption('theme', cmTheme);
+    } else if (t.type === 'note' && inst.applyTheme) {
+      inst.applyTheme(theme);
+    }
+  });
+  window.dispatchEvent(new CustomEvent('zshell:theme', { detail: { theme } }));
+}
 
 function applyTerminalFontSize(size) {
   tabs.forEach((t) => {
@@ -324,6 +368,9 @@ function bindFontStepper() {
 
 async function mountSettings() {
   bindFontStepper();
+  document.querySelectorAll('#theme-switch .ts-opt').forEach((b) => {
+    b.onclick = () => applyTheme(b.dataset.theme);
+  });
   document.getElementById('set-open-data').onclick = async () => {
     const p = await window.zshell.openDataFolder();
     toast('已打开: ' + p);
@@ -362,7 +409,40 @@ async function mountSettings() {
 function refreshSideView() {
   if (sideView === 'files') mountActiveSftp();
   if (sideView === 'monitor') mountMonitor();
+  updateSftpBtn();
 }
+
+/** 顶栏 SFTP 按钮状态同步：仅终端标签可用，内嵌面板展开时高亮 */
+function updateSftpBtn() {
+  const btn = document.getElementById('tb-sftp');
+  if (!btn) return;
+  const t = tabs.find((x) => x.id === activeTabId);
+  const isTerm = !!(t && t.type === 'terminal' && t.instance.sftpPanel);
+  btn.classList.toggle('disabled', !isTerm);
+  const inlineOpen = isTerm &&
+    t.instance.sftpPanel.el.classList.contains('open') &&
+    t.instance.sftpPanel.el.parentElement === t.instance.el;
+  btn.classList.toggle('active', inlineOpen);
+  btn.title = isTerm ? 'SFTP 文件面板（终端内嵌，点击切换）' : '仅在 SSH 终端标签可用';
+}
+
+/** 切换当前终端标签内嵌的 SFTP 面板（U-05：SFTP 归位终端标签） */
+function toggleActiveSftpPanel() {
+  const t = tabs.find((x) => x.id === activeTabId);
+  if (!t || t.type !== 'terminal' || !t.instance.sftpPanel) return;
+  const p = t.instance.sftpPanel;
+  // 若面板曾被挂到侧栏文件视图，先归还到终端标签内
+  if (p.el.parentElement !== t.instance.el) {
+    p.el.classList.remove('in-sidebar');
+    t.instance.el.appendChild(p.el);
+  }
+  const open = p.el.classList.toggle('open');
+  if (open && !p.rootPath) p.loadRoot('.');
+  // 面板展开/收起改变终端可用宽度，显式重算（ResizeObserver 也会再兜一次）
+  t.instance.fitTerm();
+  updateSftpBtn();
+}
+document.getElementById('tb-sftp').onclick = toggleActiveSftpPanel;
 
 /** 把当前激活会话的 SFTP 面板挂载到侧栏文件视图 */
 function mountActiveSftp() {
@@ -789,21 +869,27 @@ const addBtn = document.getElementById('btn-add');
 addBtn.onclick = () => {
   const r = addBtn.getBoundingClientRect();
   // 菜单出现在按钮右下角：左缘对齐按钮右缘、顶部在按钮下方
-  const items = sideView === 'db'
-    ? dbAddMenuItems()
-    : [
-        { label: '新建 SSH 连接', action: () => openHostModal(null) },
-        { label: '新建分组', action: async () => {
-            const name = await zprompt('新建分组', '');
-            if (name && name.trim()) {
-              await window.zshell.saveFolder({ name: name.trim() });
-              refreshHosts();
-            }
-          } },
-        '-',
-        { label: '导入主机…', action: importHosts },
-        { label: '导出主机…', action: exportHosts }
-      ];
+  let items;
+  if (sideView === 'db') items = dbAddMenuItems();
+  else if (sideView === 'kafka') items = kafkaAddMenuItems();
+  else if (sideView === 'resources') items = [
+    { label: '新建 SSH 连接', action: () => openHostModal(null) },
+    { label: '新建数据库连接', action: () => dbAddMenuItems()[0].action() },
+    { label: '新建 Kafka 集群', action: () => openKafkaModal(null) }
+  ];
+  else items = [
+    { label: '新建 SSH 连接', action: () => openHostModal(null) },
+    { label: '新建分组', action: async () => {
+        const name = await zprompt('新建分组', '');
+        if (name && name.trim()) {
+          await window.zshell.saveFolder({ name: name.trim() });
+          refreshHosts();
+        }
+      } },
+    '-',
+    { label: '导入主机…', action: importHosts },
+    { label: '导出主机…', action: exportHosts }
+  ];
   showContextMenu(r.right + 4, r.bottom + 2, items);
 };
 document.getElementById('host-cancel').onclick = () => modal.classList.add('hidden');
@@ -992,8 +1078,90 @@ window.addEventListener('error', (e) => {
 window.addEventListener('unhandledrejection', (e) => {
   window.zshell.reportError('promise-rejection: ' + (e.reason && (e.reason.stack || e.reason.message) || e.reason));
 });
+/* ---------- 统一连接资源树（U-02） ---------- */
+async function refreshResources() {
+  const [hosts, dbs, kafkas, q] = await Promise.all([
+    window.zshell.listHosts(), window.zshell.listDbs(), window.zshell.kfList(),
+    Promise.resolve((document.getElementById('resource-search').value || '').trim().toLowerCase())
+  ]);
+  const listEl = document.getElementById('resource-list');
+  listEl.innerHTML = '';
+  const match = (s) => !q || String(s || '').toLowerCase().includes(q);
+  const sections = [
+    { label: 'SSH / Telnet', icon: 'hosts', open: (x) => connectHost(x.id),
+      items: hosts.filter((h) => match(h.name) || match(h.host)).map((h) => ({ name: h.name, sub: `${h.username}@${h.host}:${h.port}`, data: h })) },
+    { label: '数据库', icon: 'database', open: (x) => openDbTab(x.id),
+      items: dbs.filter((d) => match(d.name) || match(d.host)).map((d) => ({ name: d.name, sub: `${d.type} · ${d.host}`, data: d })) },
+    { label: 'Kafka', icon: 'kafka', open: (x) => connectKafka(x.id),
+      items: kafkas.filter((c) => match(c.name) || match(c.brokers)).map((c) => ({ name: c.name, sub: c.brokers, data: c })) }
+  ];
+  const total = sections.reduce((a, s) => a + s.items.length, 0);
+  if (!total) {
+    listEl.innerHTML = `<div class="empty-hint">${q ? '没有匹配的连接' : '暂无连接，点击右上角 ＋ 添加'}</div>`;
+    return;
+  }
+  sections.forEach((sec) => {
+    if (!sec.items.length) return;
+    const head = document.createElement('div');
+    head.className = 'group-header plain';
+    head.innerHTML = `<span class="g-name">${icon(sec.icon, 13)} ${esc(sec.label)}</span><span class="count">${sec.items.length}</span>`;
+    listEl.appendChild(head);
+    sec.items.forEach((it) => {
+      const el = document.createElement('div');
+      el.className = 'host-item resource-item';
+      el.innerHTML = `<i class="status-dot"></i><div style="min-width:0">
+        <div class="host-name">${esc(it.name)}</div>
+        <div class="host-sub">${esc(it.sub)}</div></div>`;
+      el.onclick = () => sec.open(it.data);
+      listEl.appendChild(el);
+    });
+  });
+}
+document.getElementById('resource-search').addEventListener('input', () => refreshResources());
+
+/* ---------- 欢迎页快捷入口与最近连接（U-04） ---------- */
+document.getElementById('wc-ssh').onclick = () => openHostModal(null);
+document.getElementById('wc-db').onclick = () => abClick('db');
+document.getElementById('wc-kafka').onclick = () => abClick('kafka');
+async function renderWelcomeRecent() {
+  const box = document.getElementById('welcome-recent');
+  if (!box) return;
+  try {
+    const hosts = await window.zshell.listHosts();
+    const recent = hosts.slice(0, 4);
+    if (!recent.length) { box.innerHTML = ''; return; }
+    box.innerHTML = '<div class="wr-title">最近主机</div>' + recent.map((h) =>
+      `<button class="wr-item" data-id="${esc(h.id)}">${icon('terminal', 13)}<span>${esc(h.name)}</span></button>`).join('');
+    box.querySelectorAll('.wr-item').forEach((b) => { b.onclick = () => connectHost(b.dataset.id); });
+  } catch {}
+}
+
+/* ---------- 状态栏（U-01） ---------- */
+async function initStatusBar() {
+  const ver = document.getElementById('sb-version');
+  try {
+    const info = await window.zshell.getAppInfo();
+    ver.textContent = 'ZShell v' + info.version;
+    const sb = document.getElementById('sb-readonly');
+    sb.style.cursor = 'pointer';
+    sb.title = '点击切换 Kafka 全局只读模式';
+    sb.onclick = () => {
+      setKafkaReadOnlyGlobal(!kafkaReadOnlyGlobal);
+      window.dispatchEvent(new Event('zshell:kafka-ro'));
+      toast(kafkaReadOnlyGlobal ? '已开启 Kafka 只读模式' : '已关闭 Kafka 只读模式');
+    };
+  } catch {}
+}
+
+applyTheme(window.getZTheme(), false);
+initKafkaUI();
+updateSftpBtn();
+showSideView('resources');
 refreshHosts();
 refreshNotes();
+refreshKafkas();
+renderWelcomeRecent();
+initStatusBar();
 document.getElementById('btn-add-note').onclick = () => openNoteTab({ groupId: '' });
 document.getElementById('btn-add-notegroup').onclick = async () => {
   const name = await zprompt('新建笔记分组', '');

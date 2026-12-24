@@ -112,6 +112,34 @@ contextBridge.exposeInMainWorld('zshell', {
   noteSave: (n) => ipcRenderer.invoke('notes:save', n),
   noteDelete: (id) => ipcRenderer.invoke('notes:delete', id),
   noteSearch: (q) => ipcRenderer.invoke('notes:search', q),
+  // Kafka
+  kfList: () => ipcRenderer.invoke('kf:list'),
+  kfListFolders: () => ipcRenderer.invoke('kf:listFolders'),
+  kfSaveFolder: (f) => ipcRenderer.invoke('kf:saveFolder', f),
+  kfDeleteFolder: (id) => ipcRenderer.invoke('kf:deleteFolder', id),
+  kfSave: (c) => ipcRenderer.invoke('kf:save', c),
+  kfDelete: (id) => ipcRenderer.invoke('kf:delete', id),
+  kfGetSecret: (id) => ipcRenderer.invoke('kf:getSecret', id),
+  kfTest: (cfg) => ipcRenderer.invoke('kf:test', cfg),
+  kfConnect: (id) => ipcRenderer.invoke('kf:connect', id),
+  kfMetadata: (sid) => ipcRenderer.invoke('kf:metadata', sid),
+  kfGroups: (sid) => ipcRenderer.invoke('kf:groups', sid),
+  kfConsume: (sid, opts) => ipcRenderer.invoke('kf:consume', sid, opts),
+  kfPause: (sid, cid, paused) => ipcRenderer.send('kf:pause', sid, cid, paused),
+  kfStop: (sid, cid) => ipcRenderer.send('kf:stop', sid, cid),
+  kfProduce: (sid, payload, readOnly) => ipcRenderer.invoke('kf:produce', sid, payload, readOnly),
+  kfReadOnly: (sid, v) => ipcRenderer.send('kf:readOnly', sid, v),
+  kfClose: (sid) => ipcRenderer.send('kf:close', sid),
+  onKfMessage: (sid, cb) => {
+    const listener = (_e, msg) => cb(msg);
+    ipcRenderer.on(`kf:message:${sid}`, listener);
+    return () => ipcRenderer.removeListener(`kf:message:${sid}`, listener);
+  },
+  onKfDone: (sid, cb) => {
+    const listener = (_e, info) => cb(info);
+    ipcRenderer.on(`kf:done:${sid}`, listener);
+    return () => ipcRenderer.removeListener(`kf:done:${sid}`, listener);
+  },
   // 导入导出
   hostsExport: () => ipcRenderer.invoke('hosts:export'),
   hostsImport: () => ipcRenderer.invoke('hosts:import'),

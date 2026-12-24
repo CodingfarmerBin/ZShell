@@ -15,6 +15,7 @@ class SftpPanel {
         <button class="mini-btn nav-follow" title="跳转到终端当前目录">${icon('sync', 13)}</button>
         <input class="sftp-path" spellcheck="false">
         <button class="mini-btn btn-upload" title="上传文件到当前根目录">${icon('upload', 13)}</button>
+        <button class="mini-btn btn-close" title="关闭文件面板">&#10005;</button>
       </div>
       <div class="sftp-list"></div>
       <div class="sftp-status"></div>`;
@@ -32,6 +33,11 @@ class SftpPanel {
     this.el.querySelector('.nav-refresh').onclick = () => this.refresh();
     this.el.querySelector('.nav-follow').onclick = () => this.followTerminal();
     this.el.querySelector('.btn-upload').onclick = () => this.uploadPick();
+    this.el.querySelector('.btn-close').onclick = () => {
+      this.el.classList.remove('open');
+      this.tab.fitTerm();
+      if (typeof updateSftpBtn === 'function') updateSftpBtn();
+    };
     this.pathEl.onkeydown = (e) => {
       if (e.key === 'Enter') this.loadRoot(this.pathEl.value.trim());
     };
@@ -73,13 +79,16 @@ class SftpPanel {
     // 目录跟随：pwd / OSC 7 上报时把树根切到该目录；
     // 面板挂在当前激活标签上且侧栏正处于文件视图时，即使面板从未打开过也跟随
     this._cwdTimer = null;
+    this._lastPwd = ''; // 最新一次 pwd/OSC7 目录（始终记录，供展开面板时与展示目录比对）
     this._offCwd = window.zshell.onCwd(this.sessionId, (path) => {
+      this._lastPwd = path;
       const mounted = this.el.classList.contains('open') && !!this.el.parentElement;
       const filesViewActive = sideView === 'files';
       const isActiveTab = tabs.find((x) => x.id === activeTabId) === this.tab;
       if (!mounted && !(filesViewActive && isActiveTab)) return;
       clearTimeout(this._cwdTimer);
       this._cwdTimer = setTimeout(() => {
+        // 判定基准 = 当前展示目录 rootPath，与最新 pwd 不一致才切换
         if (path !== this.rootPath) this.loadRoot(path);
       }, 300);
     });
@@ -124,7 +133,11 @@ class SftpPanel {
 
   toggle() {
     this.el.classList.toggle('open');
-    if (this.el.classList.contains('open') && !this.rootPath) this.loadRoot('.');
+    if (this.el.classList.contains('open')) {
+      // 展开时以「展示目录 vs 最新 pwd」比对：不一致则切到 pwd，否则沿用当前展示目录
+      const target = this._lastPwd || this.rootPath || '.';
+      if (target !== this.rootPath) this.loadRoot(target);
+    }
     this.tab.fitTerm();
     if (this.onToggle) this.onToggle();
   }

@@ -13,6 +13,8 @@ const store = require('./lib/store');
 const notes = require('./lib/notes');
 const dbs = require('./lib/dbs');
 const dbmgr = require('./lib/db');
+const kafkas = require('./lib/kafkas');
+const kmgr = require('./lib/kafka');
 const knownhosts = require('./lib/knownhosts');
 
 // 持久化错误日志；超过 1MB 轮转（error.log → error.log.1），避免无限增长
@@ -253,6 +255,7 @@ function acquireLock(retries) {
       store.init();
       notes.init();
       dbs.init();
+      kafkas.init();
       knownhosts.init();
       createWindow();
     });
@@ -359,7 +362,51 @@ ipcMain.handle('db:run', async (_e, sessionId, payload) => {
 });
 ipcMain.handle('db:browse', (_e, cfgId, what) => dbmgr.browse(cfgId, what));
 ipcMain.handle('db:close', (_e, sessionId) => dbmgr.close(sessionId));
-app.on('before-quit', () => dbmgr.closeAll());
+app.on('before-quit', () => { dbmgr.closeAll(); kmgr.closeAll(); });
+
+/* ---------- Kafka ---------- */
+ipcMain.handle('kf:list', () => kafkas.list());
+ipcMain.handle('kf:listFolders', () => kafkas.listFolders());
+ipcMain.handle('kf:saveFolder', (_e, f) => kafkas.saveFolder(f));
+ipcMain.handle('kf:deleteFolder', (_e, id) => kafkas.deleteFolder(id));
+ipcMain.handle('kf:save', (_e, c) => kafkas.save(c));
+ipcMain.handle('kf:delete', (_e, id) => kafkas.remove(id));
+ipcMain.handle('kf:getSecret', (_e, id) => {
+  const c = kafkas.get(id);
+  return c ? { password: c.password || '', oauthToken: c.oauthToken || '' } : null;
+});
+ipcMain.handle('kf:test', async (_e, cfg) => {
+  try { return { ok: true, ...(await kmgr.test(cfg)) }; }
+  catch (err) { return { ok: false, error: err.message || String(err) }; }
+});
+ipcMain.handle('kf:connect', async (_e, id) => {
+  try { return { ok: true, ...(await kmgr.connect(id)) }; }
+  catch (err) { return { ok: false, error: err.message || String(err) }; }
+});
+ipcMain.handle('kf:metadata', async (_e, sid) => {
+  try { return await kmgr.metadata(sid); }
+  catch (err) { throw new Error(err.message || String(err)); }
+});
+ipcMain.handle('kf:groups', async (_e, sid) => {
+  try { return await kmgr.groups(sid); }
+  catch { return { groups: [] }; }
+});
+ipcMain.handle('kf:consume', async (e, sid, opts) => {
+  try {
+    return { ok: true, consumerId: await kmgr.consume(sid, opts,
+      (msg) => { if (!e.sender.isDestroyed()) e.sender.send(`kf:message:${sid}`, msg); },
+      (info) => { if (!e.sender.isDestroyed()) e.sender.send(`kf:done:${sid}`, info); }
+    ) };
+  } catch (err) { return { ok: false, error: err.message || String(err) }; }
+});
+ipcMain.on('kf:pause', (_e, sid, cid, paused) => kmgr.pauseConsume(sid, cid, !!paused));
+ipcMain.on('kf:stop', (_e, sid, cid) => kmgr.stopConsume(sid, cid));
+ipcMain.handle('kf:produce', async (_e, sid, payload, readOnly) => {
+  try { return { ok: true, ...(await kmgr.produce(sid, payload, !!readOnly)) }; }
+  catch (err) { return { ok: false, error: err.message || String(err) }; }
+});
+ipcMain.on('kf:readOnly', (_e, sid, v) => kmgr.setReadOnly(sid, !!v));
+ipcMain.on('kf:close', (_e, sid) => kmgr.close(sid));
 
 /* ---------- 监控 ---------- */
 ipcMain.on('monitor:start', (_e, sid) => {
@@ -399,5 +446,6 @@ ipcMain.handle('hosts:import', async () => {
 
 app.on('window-all-closed', () => {
   manager.closeAll();
+  kmgr.closeAll();
   app.quit();
 });

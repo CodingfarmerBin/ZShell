@@ -128,13 +128,13 @@ class TerminalTab {
     const input = bar.querySelector('input');
     const hits = bar.querySelector('.search-hits');
     // 全部命中高亮 + 当前项反色；onDidChangeResults 需 overviewRuler 配色才触发
-    // 普通命中只有背景/边框可配（无前景色），背景必须压暗保证浅色文字可读，
-    // 醒目感交给亮色边框承担；当前项橙红底+深色字
+    // 普通命中只有背景/边框可配（无前景色），用半透明蓝兼顾明暗两套终端主题；
+    // 当前项橙红底+深色字
     const SEARCH_OPTS = {
       highlightAllMatches: true,
       decorations: {
         matchOverviewRuler: '#6ea8ff',
-        matchBackground: '#2a5da8',
+        matchBackground: 'rgba(79, 140, 255, .35)',
         matchBorder: '#6ea8ff',
         activeMatchColor: '#1a1a1a',
         activeMatchBackground: '#ff8a3d',

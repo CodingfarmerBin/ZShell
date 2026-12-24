@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .zcode/
+.workbuddy/
 *.log
 ZShell.lnk
 q-01.png

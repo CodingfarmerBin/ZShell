@@ -134,6 +134,12 @@ function dbItem(d) {
           if (!(await zconfirm(`删除连接 ${d.name}？`, { danger: true, okText: '删除' }))) return;
           await window.zshell.deleteDb(d.id);
           dbConnected.delete(d.id);
+          dbExpanded.delete(d.id);
+          dbDbs.delete(d.id);
+          // 清理以 cfgId| 开头的展开态与表/字段缓存，避免反复增删连接累积
+          [dbDbExpanded, dbTblExpanded, dbTables, dbColumns].forEach((m) => {
+            for (const k of [...m.keys()]) if (k.startsWith(d.id + '|')) m.delete(k);
+          });
           refreshDbs();
         } }
     ]);
@@ -678,23 +684,32 @@ class DbTab {
     this.cm.focus();
   }
 
-  /** 侧栏点字段名时，插入到编辑器光标处 */
+  /** 侧栏点字段名时，插入到编辑器光标处（自动补空格，避免粘连成 NOSELECT） */
   insertAtCursor(text) {
     if (this.isES) return;
-    this.cm.replaceSelection(text);
-    this.cm.focus();
+    const cm = this.cm;
+    const cur = cm.getCursor();
+    const line = cm.getLine(cur.line) || '';
+    const before = cur.ch > 0 ? line.charAt(cur.ch - 1) : '';
+    const after = line.charAt(cur.ch) || '';
+    const padL = before && /[\w`]/.test(before) ? ' ' : '';
+    const padR = after && /[\w`]/.test(after) ? ' ' : '';
+    cm.replaceSelection(padL + text + padR);
+    cm.focus();
   }
 
   /** 切换当前库（mysql: USE / oracle: ALTER SESSION SET CURRENT_SCHEMA），不覆盖已有结果 */
   async useDatabase(name) {
     if (this.isES || this.dead) return;
+    // Doris 多集群下库名可能带 default_cluster: 前缀，USE 只接受纯库名
+    const dbName = this.db.type === 'oracle' ? String(name) : String(name).split(':').pop();
     const sql = this.db.type === 'oracle'
-      ? `ALTER SESSION SET CURRENT_SCHEMA = "${String(name).replace(/"/g, '""')}"`
-      : 'USE `' + String(name).replace(/`/g, '``') + '`';
-    this.setStatus('切换到 ' + name + '…');
+      ? `ALTER SESSION SET CURRENT_SCHEMA = "${dbName.replace(/"/g, '""')}"`
+      : 'USE `' + dbName.replace(/`/g, '``') + '`';
+    this.setStatus('切换到 ' + dbName + '…');
     try {
       await window.zshell.dbRun(this.sessionId, { sql });
-      this.currentDb = name;
+      this.currentDb = dbName;
       const cur = this.el.querySelector('.db-cur');
       if (cur) cur.textContent = '▸ ' + name;
       this._updateHints();

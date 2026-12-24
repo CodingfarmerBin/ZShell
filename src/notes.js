@@ -128,25 +128,29 @@ function noteItem(n) {
   return item;
 }
 
-/* ---------- 笔记编辑标签页 ---------- */
-const NOTE_MODE = { sh: 'shell', javascript: { name: 'javascript', json: true }, python: 'python', yaml: 'yaml', markdown: 'markdown' };
+/* ---------- 笔记编辑标签页（Vditor 即时渲染 / Typora 风格） ---------- */
+let _vditorNoteSeq = 0;
+const VDITOR_CDN = '../node_modules/vditor';
 
 class NoteTab {
   constructor(note) {
     this.note = note || { id: '', title: '', content: '', groupId: '' };
     this.title = this.note.title || '新建笔记';
     this.dirty = false;
+    this.ready = false;
+    this.viewMode = 'ir';
 
+    const vditorId = 'vditor-note-' + (++_vditorNoteSeq);
     this.el = document.createElement('div');
-    this.el.className = 'tab-pane editor-pane';
+    this.el.className = 'tab-pane editor-pane note-tab-vditor';
     this.el.innerHTML = `
       <div class="editor-toolbar">
         <input class="note-title-input" value="${esc(this.note.title)}" placeholder="标题">
         <select class="note-group-sel"></select>
         <div class="note-view-mode">
-          <button class="nvm-btn nvm-edit active" title="纯编辑">编辑</button>
-          <button class="nvm-btn nvm-split" title="编辑 + 实时预览">分屏</button>
-          <button class="nvm-btn nvm-preview" title="只看渲染结果">预览</button>
+          <button class="nvm-btn nvm-ir active" data-mode="ir" title="即时渲染（Typora 式）">即时渲染</button>
+          <button class="nvm-btn nvm-sv" data-mode="sv" title="源码 + 预览分屏">分屏</button>
+          <button class="nvm-btn nvm-wysiwyg" data-mode="wysiwyg" title="所见即所得">所见即所得</button>
         </div>
         <button class="btn act-send" title="把内容（或选中部分）发送到当前终端输入行">发送到终端 ⏎</button>
         <span class="status"></span>
@@ -160,8 +164,7 @@ class NoteTab {
         <button class="mini-btn ts-close" title="关闭">✕</button>
       </div>
       <div class="note-body">
-        <div class="editor-holder"></div>
-        <div class="note-preview markdown-body hidden"><div class="mp-inner"></div></div>
+        <div class="editor-holder vditor-holder"><div id="${vditorId}"></div></div>
       </div>`;
     this.statusEl = this.el.querySelector('.status');
     this.titleInput = this.el.querySelector('.note-title-input');
@@ -170,16 +173,10 @@ class NoteTab {
     this.groupSel = this.el.querySelector('.note-group-sel');
     this._fillGroups();
 
-    /* 文件内搜索（Ctrl+F）：全部高亮 + n/m 计数，与编辑器/终端一致 */
+    /* 文件内搜索（Ctrl+F）：Vditor 无内置搜索面板，用 Chromium window.find 定位 */
     this.searchBar = this.el.querySelector('.es-search');
     this.searchInput = this.searchBar.querySelector('input');
     this.searchHits = this.searchBar.querySelector('.search-hits');
-    this._marks = [];
-    this._activeMark = null;
-    this._matches = [];
-    this._idx = -1;
-    this._lastQ = null;
-    this._searchTimer = null;
     this.searchBar.querySelector('.ts-prev').onclick = () => this._doSearch('prev');
     this.searchBar.querySelector('.ts-next').onclick = () => this._doSearch('next');
     this.searchBar.querySelector('.ts-close').onclick = () => this.closeSearch();
@@ -187,175 +184,101 @@ class NoteTab {
       if (e.key === 'Enter') { e.preventDefault(); this._doSearch(e.shiftKey ? 'prev' : 'next'); }
       if (e.key === 'Escape') this.closeSearch();
     });
-    this.searchInput.addEventListener('input', () => {
-      clearTimeout(this._searchTimer);
-      this._searchTimer = setTimeout(() => this._doSearch(this._lastQ ? 'next' : 'init'), 150);
-    });
+    this.searchInput.addEventListener('input', () => this._doSearch('init'));
 
-    this.previewEl = this.el.querySelector('.note-preview .mp-inner');
-    this.cm = CodeMirror(this.el.querySelector('.editor-holder'), {
-      value: this.note.content || '',
-      mode: 'markdown',
-      theme: 'material-darker',
-      lineNumbers: false,
-      indentUnit: 4,
-      tabSize: 4,
-      lineWrapping: true
-    });
-    this.cm.on('change', () => {
-      this.setDirty(true);
-      // 搜索打开时内容变化 → 下次搜索重新计算命中
-      if (!this.searchBar.classList.contains('hidden')) this._lastQ = null;
-      this.renderPreviewSoon();
-    });
-    this.cm.setOption('extraKeys', {
-      'Ctrl-S': () => this.save(), 'Cmd-S': () => this.save(),
-      'Ctrl-F': () => this.openSearch(), 'Cmd-F': () => this.openSearch(),
-      'Ctrl-B': () => this._mdWrap('**', '**', '粗体文本'),
-      'Cmd-B': () => this._mdWrap('**', '**', '粗体文本'),
-      'Ctrl-I': () => this._mdWrap('*', '*', '斜体文本'),
-      'Cmd-I': () => this._mdWrap('*', '*', '斜体文本')
-    });
     this.el.querySelector('.act-save').onclick = () => this.save();
     this.el.querySelector('.act-send').onclick = () => this.sendToTerminal();
 
-    // 视图模式：编辑 / 分屏 / 预览
-    this.viewMode = 'edit';
-    const modeBtns = {
-      edit: this.el.querySelector('.nvm-edit'),
-      split: this.el.querySelector('.nvm-split'),
-      preview: this.el.querySelector('.nvm-preview')
-    };
-    Object.entries(modeBtns).forEach(([m, btn]) => {
-      btn.onclick = () => {
-        this.viewMode = m;
-        Object.values(modeBtns).forEach((b) => b.classList.toggle('active', b === btn));
-        this._applyViewMode();
-      };
+    // 三模式按钮：即时渲染(ir) / 分屏(sv) / 所见即所得(wysiwyg)
+    const modeBtns = this.el.querySelectorAll('.nvm-btn');
+    modeBtns.forEach((btn) => {
+      btn.onclick = () => this._setMode(btn.dataset.mode);
     });
 
-    // 编辑区右键：Markdown 格式菜单（标题/代码段/表格等）
-    this.el.querySelector('.editor-holder').addEventListener('contextmenu', (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      showContextMenu(e.clientX, e.clientY, this._mdMenuItems());
-    });
-    this.renderPreview();
-  }
-
-  _applyViewMode() {
-    const holder = this.el.querySelector('.editor-holder');
-    const preview = this.el.querySelector('.note-preview');
-    holder.classList.toggle('hidden', this.viewMode === 'preview');
-    preview.classList.toggle('hidden', this.viewMode === 'edit');
-    this.renderPreview();
-    setTimeout(() => this.cm.refresh(), 0);
-  }
-
-  renderPreviewSoon() {
-    clearTimeout(this._pvTimer);
-    this._pvTimer = setTimeout(() => this.renderPreview(), 300);
-  }
-  renderPreview() {
-    if (this.viewMode === 'edit' || !this.previewEl) return;
-    const md = window.marked;
-    if (!md) {
-      this.previewEl.innerHTML = '<p style="color:var(--danger)">marked 未加载</p>';
-      return;
-    }
-    try {
-      const text = this.cm.getValue();
-      if (!text) { this.previewEl.innerHTML = '<p>（空）</p>'; return; }
-      // marked 不过滤 HTML：粘贴进来的 <img onerror> 等会原样执行，必须先净化；
-      // breaks：单换行即 <br>（笔记场景按回车就该换行）
-      if (window.DOMPurify) {
-        this.previewEl.innerHTML = DOMPurify.sanitize(md.parse(text, { gfm: true, breaks: true }));
-      } else {
-        this.previewEl.textContent = text; // 净化库缺失时宁可降级为纯文本
+    // Vditor 实例（离线：cdn 指向本地 + 预加载 lute/i18n/icons）
+    this.vditor = new Vditor(vditorId, this._vditorOpts(vditorId, this.note.content || ''));
+    // Ctrl+S 保存（Vditor 自身不绑定保存）
+    this.el.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        this.save();
       }
-    } catch (e) {
-      this.previewEl.textContent = this.cm.getValue();
-    }
+    }, true);
   }
 
-  /* ---------- Markdown 格式化（右键菜单 + Ctrl+B/I；CM6 引擎直转，CM5 本地实现） ---------- */
-
-  /** 行内格式：包裹选中文字；无选中则插入占位符并选中，直接输入即替换 */
-  _mdWrap(before, after, ph) {
-    const cm = this.cm;
-    const sel = cm.getSelection();
-    const inner = sel || ph || '';
-    cm.replaceSelection(before + inner + after);
-    if (!sel) {
-      const pos = cm.getCursor();
-      const end = pos.ch - after.length;
-      cm.setSelection({ line: pos.line, ch: end - inner.length }, { line: pos.line, ch: end });
-    }
-    cm.focus();
+  /** 按当前主题生成 Vditor 配置（暗黑 / 明亮） */
+  _vditorOpts(vditorId, value) {
+    const light = window.getZTheme ? window.getZTheme() === 'light' : false;
+    return {
+      cdn: VDITOR_CDN,
+      mode: 'ir',
+      theme: light ? 'classic' : 'dark',
+      height: '100%',
+      lang: 'zh_CN',
+      icon: 'ant',
+      value: value || '',
+      cache: { enable: false }, // 禁用 localStorage 缓存：避免多笔记串内容 + 累积
+      outline: false,
+      counter: { enable: true, type: 'text' },
+      toolbar: [
+        'headings', 'bold', 'italic', 'strike', 'link', '|',
+        'list', 'ordered-list', 'check', 'outdent', 'indent', '|',
+        'quote', 'line', 'code', 'inline-code', 'table', '|',
+        'undo', 'redo', '|', 'edit-mode'
+      ],
+      toolbarConfig: { pin: true },
+      preview: {
+        theme: { current: light ? 'light' : 'dark' },
+        hljs: { style: light ? 'atom-one-light' : 'atom-one-dark', lineNumber: false },
+        markdown: { toc: false, mark: true }
+      },
+      input: () => {
+        this.setDirty(true);
+        this.scheduleAutoSave();
+      },
+      after: () => {
+        this.ready = true;
+        if (this._pendingMode) {
+          const m = this._pendingMode;
+          this._pendingMode = null;
+          this._setMode(m);
+        } else {
+          this._syncModeBtns();
+        }
+      }
+    };
   }
 
-  /** 行首前缀切换：标题/引用/列表；对同一前缀再次执行则移除 */
-  _mdTogglePrefix(prefix) {
-    const cm = this.cm;
-    const pos = cm.getCursor();
-    const line = cm.getLine(pos.line) || '';
-    const cur = (line.match(/^\s*(?:#{1,6}|>|[-+]|\d+\.)\s+/) || [''])[0];
-    const indent = cur ? cur.match(/^\s*/)[0] : (line.match(/^\s*/) || [''])[0];
-    const next = cur.trim() === prefix ? '' : prefix + ' ';
-    cm.replaceRange(indent + next + line.slice(cur.length),
-      { line: pos.line, ch: 0 }, { line: pos.line, ch: line.length });
-    cm.focus();
+  /** 主题切换：重建 Vditor 实例（保留内容与当前编辑模式） */
+  applyTheme() {
+    if (!this.vditor || !this.el.isConnected) return;
+    const value = this.ready ? this.vditor.getValue() : (this.note.content || '');
+    const mode = this.vditor.getCurrentMode ? this.vditor.getCurrentMode() : this.viewMode;
+    const holder = this.el.querySelector('.vditor-holder');
+    const vditorId = 'vditor-note-' + (++_vditorNoteSeq);
+    try { this.vditor.destroy(); } catch {}
+    this.ready = false;
+    this._pendingMode = mode;
+    holder.innerHTML = `<div id="${vditorId}"></div>`;
+    this.vditor = new Vditor(vditorId, this._vditorOpts(vditorId, value));
   }
 
-  _mdInsertBlock(text) {
-    this.cm.replaceSelection(text);
-    this.cm.focus();
+  /** 通过 Vditor edit-mode 下拉内的按钮切换模式（Vditor 4 无公开 changeMode API） */
+  _setMode(mode) {
+    if (!this.ready || !this.vditor) return;
+    const btn = this.el.querySelector(`.vditor-toolbar button[data-mode="${mode}"]`);
+    if (btn) btn.click();
+    this.viewMode = mode;
+    this._syncModeBtns();
   }
 
-  /** 代码段：有选中包裹之，无选中插入空块并把光标放进块内 */
-  _mdCodeBlock() {
-    const cm = this.cm;
-    const sel = cm.getSelection();
-    if (sel) {
-      cm.replaceSelection('```\n' + sel + '\n```');
-    } else {
-      cm.replaceSelection('```\n\n```');
-      const pos = cm.getCursor();
-      cm.setCursor({ line: pos.line - 1, ch: 0 });
-    }
-    cm.focus();
+  _syncModeBtns() {
+    const cur = this.vditor && this.vditor.getCurrentMode ? this.vditor.getCurrentMode() : this.viewMode;
+    this.viewMode = cur;
+    this.el.querySelectorAll('.nvm-btn').forEach((b) => b.classList.toggle('active', b.dataset.mode === cur));
   }
 
-  _mdDatetime() {
-    const d = new Date();
-    const p = (n) => ('0' + n).slice(-2);
-    this._mdInsertBlock(`${d.getFullYear()}/${p(d.getMonth() + 1)}/${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`);
-  }
-
-  _mdMenuItems() {
-    return [
-      { label: '一级标题', action: () => this._mdTogglePrefix('#') },
-      { label: '二级标题', action: () => this._mdTogglePrefix('##') },
-      { label: '三级标题', action: () => this._mdTogglePrefix('###') },
-      '-',
-      { label: '粗体  Ctrl+B', action: () => this._mdWrap('**', '**', '粗体文本') },
-      { label: '斜体  Ctrl+I', action: () => this._mdWrap('*', '*', '斜体文本') },
-      { label: '删除线', action: () => this._mdWrap('~~', '~~', '删除文本') },
-      { label: '行内代码', action: () => this._mdWrap('`', '`', 'code') },
-      { label: '链接', action: () => this._mdWrap('[', '](http://)', '链接文字') },
-      '-',
-      { label: '代码段', action: () => this._mdCodeBlock() },
-      { label: '引用', action: () => this._mdTogglePrefix('>') },
-      { label: '无序列表', action: () => this._mdTogglePrefix('-') },
-      { label: '有序列表', action: () => this._mdTogglePrefix('1.') },
-      '-',
-      { label: '表格', action: () => this._mdInsertBlock('\n| 列1 | 列2 | 列3 |\n| --- | --- | --- |\n|  |  |  |\n') },
-      { label: '分隔线', action: () => this._mdInsertBlock('\n---\n') },
-      { label: '插入日期时间', action: () => this._mdDatetime() }
-    ];
-  }
-
-  /* ---------- 文件内搜索（CM6 用其内置搜索面板；CM5 实现与 EditorTab 相同） ---------- */
   openSearch() {
     this.searchBar.classList.remove('hidden');
     this.searchInput.focus();
@@ -363,50 +286,24 @@ class NoteTab {
   }
   closeSearch() {
     this.searchBar.classList.add('hidden');
-    this._clearSearch();
-    this.cm.focus();
-  }
-
-  _clearSearch() {
-    this._marks.forEach((m) => m.clear());
-    this._marks = [];
-    this._matches = [];
-    this._idx = -1;
-    this._lastQ = null;
-    if (this._activeMark) { this._activeMark.clear(); this._activeMark = null; }
     this.searchHits.textContent = '';
+    if (this.vditor) this.vditor.focus();
   }
 
-  /** dir: init(从头) / next / prev */
   _doSearch(dir) {
     const q = this.searchInput.value;
-    if (!q) { this._clearSearch(); return; }
-    if (q !== this._lastQ) {
-      // 查询词变化（或内容变化后强制刷新）：重新收集全部命中
-      this._marks.forEach((m) => m.clear());
-      this._marks = [];
-      this._matches = [];
-      this._idx = -1;
-      this._lastQ = q;
-      const cur = this.cm.getSearchCursor(q, { line: 0, ch: 0 }, { caseFold: true });
-      while (cur.findNext() && this._matches.length < 2000) {
-        this._matches.push({ from: cur.from(), to: cur.to() });
-      }
-      this._matches.forEach((m) => {
-        this._marks.push(this.cm.markText(m.from, m.to, { className: 'ed-search-mark' }));
-      });
-      dir = 'init';
-    }
-    if (!this._matches.length) { this.searchHits.textContent = '无结果'; return; }
-    if (dir === 'init') this._idx = 0;
-    else if (dir === 'prev') this._idx = (this._idx <= 0 ? this._matches.length : this._idx) - 1;
-    else this._idx = (this._idx + 1) % this._matches.length;
-    if (this._activeMark) this._activeMark.clear();
-    const m = this._matches[this._idx];
-    this._activeMark = this.cm.markText(m.from, m.to, { className: 'ed-search-mark active' });
-    this.cm.setSelection(m.from, m.to);
-    this.cm.scrollIntoView(m.from, 60);
-    this.searchHits.textContent = `${this._idx + 1} / ${this._matches.length}`;
+    if (!q) { this.searchHits.textContent = ''; return; }
+    const text = this.vditor ? this.vditor.getValue() : '';
+    const count = text.split(q).length - 1;
+    if (!count) { this.searchHits.textContent = '无结果'; return; }
+    const found = window.find(q, false, dir === 'prev', true, false, true, false);
+    this.searchHits.textContent = found ? `共 ${count} 处` : `共 ${count} 处（已到末尾）`;
+  }
+
+  /** 静默自动保存：停止输入 1.5s 后落盘，不弹 toast，贴近 Typora 体验 */
+  scheduleAutoSave() {
+    clearTimeout(this._autoSaveTimer);
+    this._autoSaveTimer = setTimeout(() => this.save(true), 1500);
   }
 
   async _fillGroups() {
@@ -438,13 +335,13 @@ class NoteTab {
   }
 
   activate() {
-    setTimeout(() => { this.cm.refresh(); this.cm.focus(); }, 0);
-    this.renderPreview();
+    setTimeout(() => { if (this.vditor) this.vditor.focus(); }, 0);
   }
 
-  async save() {
+  async save(silent) {
+    clearTimeout(this._autoSaveTimer);
     this.note.title = this.titleInput.value.trim() || '未命名';
-    this.note.content = this.cm.getValue();
+    this.note.content = this.vditor && this.ready ? this.vditor.getValue() : (this.note.content || '');
     this.note.groupId = this.groupSel.value;
     const saved = await window.zshell.noteSave(this.note);
     this.note = { ...this.note, ...saved };
@@ -452,11 +349,11 @@ class NoteTab {
     this.setDirty(false);
     if (this.onRenamed) this.onRenamed(this.title);
     refreshNotes();
-    toast('笔记已保存');
+    if (!silent) toast('笔记已保存');
   }
 
   sendToTerminal() {
-    const text = this.cm.getSelection() || this.cm.getValue();
+    const text = (this.vditor && (this.vditor.getSelection() || this.vditor.getValue())) || '';
     if (!text.trim()) return toast('笔记为空', true);
     const t = window.getActiveTerminal && window.getActiveTerminal();
     if (!t) return toast('没有可用的终端会话', true);
@@ -468,6 +365,8 @@ class NoteTab {
   }
 
   destroy() {
+    clearTimeout(this._autoSaveTimer);
+    try { if (this.vditor) this.vditor.destroy(); } catch {}
     this.el.remove();
   }
 }
